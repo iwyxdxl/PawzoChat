@@ -27,7 +27,7 @@ from flask import Blueprint, jsonify, request
 from pawzochat.voice.base import VoiceGenerationError
 from pawzochat.voice.providers.elevenlabs_tts import ElevenLabsTTSProvider
 from pawzochat.voice.settings import (
-    VOICE_GENERATION_DEFAULTS, control_family, control_description,
+    VOICE_GENERATION_DEFAULTS, control_description,
     normalize_voice_generation, validate_voice_generation,
 )
 from pawzochat.voice.request import synthesize_with_settings
@@ -86,11 +86,11 @@ def _provider_summary(name: str, cfg: dict) -> dict:
 
     # voice_catalog is derived per request, never persisted: it would go stale
     # the moment the provider's preset changed.
-    models = [
-        {**m, "voice_catalog": resolve_voice_catalog(cfg, m),
-         "tts_controls": control_description(control_family(cfg, m))}
-        for m in ensure_voice_models_list(cfg)
-    ]
+    models = []
+    for model in ensure_voice_models_list(cfg):
+        family = resolve_voice_catalog(cfg, model)
+        models.append({**model, "voice_catalog": family,
+                       "tts_controls": control_description(family)})
 
     return {
         "name": name,
@@ -137,6 +137,7 @@ def _normalize_models_payload(models, provider_cfg) -> tuple[list[dict], str | N
         entry = {
             "id": mid,
             "name": m.get("name") or mid,
+            "source": "preset" if m.get("source") == "preset" else "custom",
         }
         t = m.get("type")
         if t and t not in VALID_MODEL_TYPES:
@@ -297,6 +298,7 @@ def add_voice_model(name: str):
             return jsonify({"error": f"模型「{model_id}」已存在"}), 409
 
         new_entry = {
+            "source": "custom",
             "id": model_id,
             "name": data.get("name", model_id),
             "type": mtype or resolve_model_type(provider_cfg, {"id": model_id}),
@@ -313,7 +315,7 @@ def add_voice_model(name: str):
     return jsonify({"ok": True}), 201
 
 
-@api_voice_providers_bp.route("/<name>/models/<model_id>", methods=["PUT"])
+@api_voice_providers_bp.route("/<name>/models/<path:model_id>", methods=["PUT"])
 def update_voice_model(name: str, model_id: str):
     app = get_app()
     data = request.get_json(force=True)
@@ -329,7 +331,7 @@ def update_voice_model(name: str, model_id: str):
         if target is None:
             return jsonify({"error": "模型未找到"}), 404
 
-        updated = {**target, **{key: data[key] for key in ("name", "type", "voice") if key in data}}
+        updated = {**target, "source": "custom", **{key: data[key] for key in ("name", "type", "voice") if key in data}}
         validated, error = _normalize_models_payload([updated], providers[name])
         if error:
             return jsonify({"error": error}), 400
@@ -340,7 +342,7 @@ def update_voice_model(name: str, model_id: str):
     return jsonify({"ok": True})
 
 
-@api_voice_providers_bp.route("/<name>/models/<model_id>", methods=["DELETE"])
+@api_voice_providers_bp.route("/<name>/models/<path:model_id>", methods=["DELETE"])
 def delete_voice_model(name: str, model_id: str):
     app = get_app()
     with app.config.lock:

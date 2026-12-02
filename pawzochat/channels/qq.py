@@ -182,7 +182,8 @@ class QQChannel(Channel):
 
     def account_form(self) -> dict:
         return {
-            "method": "form",
+            "method": "qr",
+            "methods": ["qr", "form"],
             "hint": "需在 QQ 开放平台为机器人开通 C2C 私信消息权限",
             "fields": [
                 {"key": "app_id", "label": "AppID", "required": True},

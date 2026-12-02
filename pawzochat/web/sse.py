@@ -23,6 +23,9 @@ import queue
 import threading
 
 MAX_SSE_CLIENTS = 20
+# A blocked stream only notices a closed client when it writes, so idle streams
+# must keep writing or each page reload strands a Cheroot worker thread.
+HEARTBEAT_SECONDS = 15
 _LOCAL_PLUGIN_EVENTS = frozenset({"plugin_task_progress", "plugin_updates_available"})
 
 _clients: list[queue.Queue] = []
@@ -42,7 +45,11 @@ def sse_stream(*, is_public: bool = False):
         _clients.append(q)
     try:
         while True:
-            data = q.get()
+            try:
+                data = q.get(timeout=HEARTBEAT_SECONDS)
+            except queue.Empty:
+                yield ": ping\n\n"
+                continue
             if is_public and json.loads(data).get("type") in _LOCAL_PLUGIN_EVENTS:
                 continue
             yield f"data: {data}\n\n"

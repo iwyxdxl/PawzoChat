@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pawzochat.core.config import DEFAULT_GROUP_SYSTEM_INSTRUCTIONS
-from pawzochat.image.providers.novelai_image import is_novelai_v4_model
+from pawzochat.image.providers.novelai_image import uses_novelai_v4_prompt
 from pawzochat.image.reference import resolve_reference_images
-from pawzochat.llm.base import ContentBlock, LLMResponse, ToolCall, ToolExecutionResult
+from pawzochat.llm.base import ContentBlock, LLMOutputLimitError, LLMResponse, ToolCall, ToolExecutionResult
 from pawzochat.llm.converter import content_blocks_to_text
 from pawzochat.services.mcp_image_extractor import extract_mcp_images
 from pawzochat.utils.group_mentions import annotate_reply_mentions
@@ -788,6 +788,11 @@ class ChatService:
                     temperature=persona.temperature,
                     max_tokens=persona.max_tokens,
                 )
+            except LLMOutputLimitError as exc:
+                if not generated_images:
+                    raise
+                logger.warning("%s 将发送本轮已生成的图片 (persona=%s)", exc, persona_id)
+                response = LLMResponse(finish_reason="length")
             except Exception:
                 logger.exception("LLM call failed for persona=%s", persona_id)
                 raise
@@ -809,13 +814,15 @@ class ChatService:
             # models stay unaffected.
             if response.reasoning_content:
                 assistant_msg["reasoning_content"] = response.reasoning_content
-            llm_messages.append(assistant_msg)
             batch_history = ([{**assistant_msg, "tool_calls": [asdict(tc) for tc in response.tool_calls]}]
                              if tool_history is not None else None)
             # Protocol output is only needed within this live tool loop. Keep
             # saved history provider-neutral and free of encrypted reasoning.
             if getattr(response, "responses_output_items", None):
                 assistant_msg["responses_output_items"] = response.responses_output_items
+            if getattr(response, "gemini_content", None) is not None:
+                assistant_msg["gemini_content"] = response.gemini_content
+            llm_messages.append(assistant_msg)
 
             for tc in response.tool_calls:
                 if group_scope and group_scope.is_cancelled():
@@ -1450,7 +1457,7 @@ class ChatService:
         "832×1216（竖图）。其他尺寸按宽高比匹配到最近的预设。"
     )
     _IMG_NAI_V4_REF_RULE = (
-        "当前 NovelAI v4/v4.5 通过文字描述角色外观，不接收头像或自定义参考图。"
+        "当前 NovelAI 模型通过文字描述角色外观，不接收头像或自定义参考图。"
         "对于人物画面，配置提示词中未涵盖的关键外观可用英文标签补充。"
     )
 
@@ -1490,7 +1497,7 @@ class ChatService:
         if self.image_manager and ig["provider"] and ig["model"]:
             model_type = self.image_manager.get_model_type(ig["provider"], ig["model"])
         is_nai = model_type == "novelai_image"
-        is_nai_v4 = is_nai and is_novelai_v4_model(ig["model"])
+        is_nai_v4 = is_nai and uses_novelai_v4_prompt(ig["model"])
 
         auto_parts: list[str] = []
         if art_style:

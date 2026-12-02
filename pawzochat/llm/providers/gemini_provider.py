@@ -25,7 +25,7 @@ import httpx
 from google import genai
 from google.genai import types
 
-from pawzochat.llm.base import LLMProvider, LLMResponse, ToolCall
+from pawzochat.llm.base import LLMOutputLimitError, LLMProvider, LLMResponse, ToolCall
 from pawzochat.llm.converter import mcp_tools_to_gemini, tool_image_messages
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ class GeminiProvider(LLMProvider):
         """
         system_parts: list[str] = []
         contents: list[types.Content] = []
+        native_call_ids: set[str] = set()
 
         previous_role = None
         for msg in tool_image_messages(messages):
@@ -73,13 +74,16 @@ class GeminiProvider(LLMProvider):
                             text_parts.append(block.text)
                         elif isinstance(block, dict) and block.get("text"):
                             text_parts.append(block["text"])
-                    response_data = {"result": "\n".join(text_parts)} if text_parts else {"result": ""}
+                    response_data = {"result": "\n".join(text_parts)}
                 else:
                     response_data = {"result": str(raw)}
 
                 if msg.get("_tool_is_error"):
                     response_data = {"error": response_data["result"]}
                 part = types.Part.from_function_response(name=fn_name, response=response_data)
+                call_id = msg.get("tool_call_id")
+                if call_id in native_call_ids:
+                    part.function_response.id = call_id
                 if follows_tool:
                     contents[-1].parts.append(part)
                 else:
@@ -87,6 +91,15 @@ class GeminiProvider(LLMProvider):
                 continue
 
             if role == "assistant" and msg.get("tool_calls"):
+                native_call_ids.clear()
+                if "gemini_content" in msg:
+                    original = msg["gemini_content"]
+                    contents.append(original)
+                    native_call_ids.update(
+                        p.function_call.id for p in original.parts
+                        if p.function_call and p.function_call.id
+                    )
+                    continue
                 parts: list[types.Part] = []
                 if content and isinstance(content, str):
                     parts.append(types.Part.from_text(text=content))
@@ -171,35 +184,46 @@ class GeminiProvider(LLMProvider):
             logger.exception("Gemini API 调用失败 (model=%s)", model)
             raise
 
+        usage = response.usage_metadata
+        if usage:
+            logger.info("Gemini token 用量 (model=%s, 输入=%s, 思考=%s, 输出候选=%s)",
+                        model, usage.prompt_token_count, usage.thoughts_token_count,
+                        usage.candidates_token_count)
+
         if not response.candidates:
             return LLMResponse(text="", finish_reason="stop")
 
         candidate = response.candidates[0]
-        if not candidate.content or not candidate.content.parts:
-            return LLMResponse(text="", finish_reason="stop")
-
+        parts = candidate.content.parts if candidate.content else None
         text_parts: list[str] = []
         tool_calls: list[ToolCall] = []
 
-        for part in candidate.content.parts:
-            if part.text:
+        for part in parts or []:
+            if part.text and not part.thought:
                 text_parts.append(part.text)
             elif part.function_call:
                 fc = part.function_call
                 tool_calls.append(ToolCall(
-                    id=f"gemini_{fc.name}_{id(fc)}",
+                    id=fc.id or f"gemini_{fc.name}_{id(fc)}",
                     name=fc.name,
                     arguments=dict(fc.args) if fc.args else {},
                 ))
 
+        text = "\n".join(text_parts)
+        if candidate.finish_reason == types.FinishReason.MAX_TOKENS:
+            if tool_calls or not text.strip():
+                raise LLMOutputLimitError(
+                    f"Gemini 已达到输出上限（{max_tokens} token），未完成回复。"
+                    "请调高最大 Token 后重试。"
+                )
+            return LLMResponse(text=text, finish_reason="length")
+
         if tool_calls:
             return LLMResponse(
-                text="\n".join(text_parts) if text_parts else None,
+                text=text or None,
                 tool_calls=tool_calls,
                 finish_reason="tool_use",
+                gemini_content=candidate.content,
             )
 
-        return LLMResponse(
-            text="\n".join(text_parts) if text_parts else "",
-            finish_reason="stop",
-        )
+        return LLMResponse(text=text, finish_reason="stop")

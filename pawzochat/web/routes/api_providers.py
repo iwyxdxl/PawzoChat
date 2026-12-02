@@ -121,7 +121,7 @@ def create_provider():
         entry[append_field] = data.get(append_field, True)
 
     entry["api_key"] = data.get("api_key", "")
-    entry["models"] = data.get("models", ensure_models_list(entry))
+    entry["models"] = ensure_models_list({"models": data.get("models", [])})
 
     providers[name] = entry
     app.config.save()
@@ -161,7 +161,7 @@ def update_provider(name: str):
         entry["api_key"] = providers[name].get("api_key", "")
 
     if "models" in data:
-        entry["models"] = data["models"]
+        entry["models"] = ensure_models_list({"models": data["models"]})
     else:
         entry["models"] = providers[name].get("models", ensure_models_list(entry))
 
@@ -209,6 +209,7 @@ def add_model(name: str):
         return jsonify({"error": f"模型 '{model_id}' 已存在"}), 409
 
     models.append({
+        "source": "custom",
         "id": model_id,
         "name": data.get("name", model_id),
         "capabilities": list(data.get("capabilities", [])),
@@ -220,7 +221,7 @@ def add_model(name: str):
     return jsonify({"ok": True}), 201
 
 
-@api_providers_bp.route("/<name>/models/<model_id>", methods=["PUT"])
+@api_providers_bp.route("/<name>/models/<path:model_id>", methods=["PUT"])
 def update_model(name: str, model_id: str):
     app = get_app()
     providers = app.config._data.get("llm_providers", {})
@@ -246,12 +247,13 @@ def update_model(name: str, model_id: str):
     if "max_output" in data:
         target["max_output"] = data["max_output"]
 
+    target["source"] = "custom"
     app.config.save()
     _reinit_llm(app)
     return jsonify({"ok": True})
 
 
-@api_providers_bp.route("/<name>/models/<model_id>", methods=["DELETE"])
+@api_providers_bp.route("/<name>/models/<path:model_id>", methods=["DELETE"])
 def delete_model(name: str, model_id: str):
     app = get_app()
     providers = app.config._data.get("llm_providers", {})

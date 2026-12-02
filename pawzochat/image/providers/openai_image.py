@@ -74,8 +74,10 @@ class OpenAIImageProvider(ImageProvider):
             "prompt": full_prompt,
             "n": 1,
             "size": f"{width}x{height}",
-            "response_format": "b64_json",
         }
+        # GPT Image always returns base64 and rejects the legacy parameter.
+        if not model.startswith("gpt-image-"):
+            body["response_format"] = "b64_json"
 
         if "quality" in kwargs:
             body["quality"] = kwargs["quality"]
@@ -126,12 +128,8 @@ class OpenAIImageProvider(ImageProvider):
     def _post_with_format_fallback(self, url, headers, body):
         """POST, retrying once without `response_format` if upstream 4xx's on that field.
 
-        OpenAI's official gpt-image-* explicitly rejects response_format (it
-        defaults to b64_json anyway), but many relays are the opposite — they
-        default to returning a URL unless it's omitted. There's no clean way
-        to branch on model name alone, so this submits with the field
-        included first and retries without it only if the error looks
-        response_format-related.
+        Custom model aliases may also reject the legacy parameter. GPT Image
+        requests omit it from the start.
         """
         try:
             resp = requests.post(url, json=body, headers=headers, timeout=180)

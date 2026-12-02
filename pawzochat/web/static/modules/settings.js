@@ -27,6 +27,7 @@ import {
 } from "./navigation.js";
 import { applyThemeFromState, invalidateCache } from "./theme.js";
 import { fetchQrStatus, renderVerifyInput, clearVerifyInput } from "./qr_verify.js";
+import { mountQQBinding } from "./qq_binding.js";
 import { voiceControlHtml, readVoiceControls, bindVoiceControls, voiceTestEmotionHtml } from "./voice_controls.js";
 
 const _CAM_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>`;
@@ -239,9 +240,10 @@ export async function addAccount() {
   _channelTypes = channels;
   if (channels.length === 0) { toast("没有可用通道", "error"); return; }
 
-  // A single QR channel (WeChat only) goes straight to scanning.
+  // A single QR channel goes straight to scanning.
   if (channels.length === 1 && channels[0].method === "qr") {
-    startWeChatQrFlow();
+    if (channels[0].type === "qq") startQQQrFlow(channels[0]);
+    else startWeChatQrFlow();
     return;
   }
 
@@ -258,9 +260,21 @@ export function selectChannelType(type) {
   if (!ch) return;
   closeOverlay();
   setTimeout(() => {
-    if (ch.method === "qr") startWeChatQrFlow();
+    if (ch.type === "qq" && ch.method === "qr") startQQQrFlow(ch);
+    else if (ch.method === "qr") startWeChatQrFlow();
     else showChannelFormSheet(ch);
   }, 220);
+}
+
+function startQQQrFlow(ch) {
+  let dispose;
+  showSheet(`<div class="qr-dialog"><div class="sheet-title">连接 QQ</div>
+    <div id="qq-bind-settings"></div>
+    <button class="btn-text" onclick="PawzoChat.closeOverlay()">取消</button></div>`, () => dispose?.());
+  dispose = mountQQBinding($("qq-bind-settings"), {
+    onManual: () => showChannelFormSheet(ch),
+    onSuccess: () => { closeOverlay(); renderSettingsAccounts(); },
+  });
 }
 
 async function startWeChatQrFlow() {
@@ -303,6 +317,7 @@ function showChannelFormSheet(ch) {
   }).join("");
   showSheet(`<div class="sheet-body">
     <div class="sheet-title">添加 ${esc(ch.name)} 账号</div>
+    ${ch.type === "qq" ? '<button type="button" class="btn-text" id="qq-form-back">返回扫码</button>' : ""}
     ${ch.type === "qq" ? `<div style="font-size:12px;color:var(--text-3);margin:4px 0 14px">前往 <a href="https://q.qq.com/qqbot/openclaw/" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:underline">QQ 开放平台 OpenClaw 机器人配置页面</a> 获取 AppID 和 AppSecret，并开通 C2C 私信消息权限</div>` : (ch.hint ? `<div style="font-size:12px;color:var(--text-3);margin:4px 0 14px">${esc(ch.hint)}</div>` : "")}
     ${fieldsHtml}
     <div id="acct-form-err" style="color:var(--danger);font-size:13px;margin-bottom:10px;display:none"></div>
@@ -311,6 +326,7 @@ function showChannelFormSheet(ch) {
       <button class="btn-primary" onclick="PawzoChat.submitFormAccount()">添加</button>
     </div>
   </div>`);
+  if (ch.type === "qq") $("qq-form-back").addEventListener("click", () => startQQQrFlow(ch));
 }
 
 function _showFormError(msg) {
@@ -788,7 +804,7 @@ export function importPresetModels() {
   let added = 0;
   for (const pm of presets) {
     if (!existingIds.has(pm.id)) {
-      _editModels.push(JSON.parse(JSON.stringify(pm)));
+      _editModels.push({ ...JSON.parse(JSON.stringify(pm)), source: "preset" });
       added++;
     }
   }
@@ -907,14 +923,11 @@ export function confirmModelSelection() {
     const idx = parseInt(cb.dataset.idx);
     const m = _fetchedModels[idx];
     if (m && !existingIds.has(m.id)) {
-      const lower = m.id.toLowerCase();
-      const caps = [];
-      if (/gpt|claude|gemini/.test(lower)) { caps.push("vision", "tool_use"); }
-      else { caps.push("tool_use"); }
       _editModels.push({
+        source: "custom",
         id: m.id,
         name: m.name || m.id,
-        capabilities: caps,
+        capabilities: ["vision", "tool_use"],
         context_window: null,
         max_output: null,
       });
@@ -927,17 +940,22 @@ export function confirmModelSelection() {
   toast(added > 0 ? `已导入 ${added} 个模型，请检查能力设置` : "未导入新模型", added > 0 ? "success" : "info");
 }
 
+function _modelCapsFieldHTML(prefix, caps) {
+  const opt = (key, cap, label) =>
+    `<label class="form-input cap-option"><input type="checkbox" id="${prefix}-cap-${key}" ${caps.includes(cap) ? "checked" : ""}>${label}</label>`;
+  return `<div>
+        <div style="font-size:12px;color:var(--text-3);margin-bottom:4px">能力标记</div>
+        <div class="form-columns">${opt("vision", "vision", "视觉")}${opt("tool", "tool_use", "工具调用")}</div>
+      </div>`;
+}
+
 export function addEditModel() {
   showSheet(`<div class="sheet-body">
     <div class="sheet-title">添加模型</div>
     <div class="form-stack" style="margin:16px 0">
       <input class="form-input" id="add-model-id" placeholder="模型 ID (必填，如 gpt-4o)">
       <input class="form-input" id="add-model-name" placeholder="显示名称 (可选)">
-      <div style="font-size:13px;color:var(--text-2)">能力标记 (勾选适用项):</div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap">
-        <label><input type="checkbox" id="add-cap-vision"> 视觉</label>
-        <label><input type="checkbox" id="add-cap-tool" checked> 工具调用</label>
-      </div>
+      ${_modelCapsFieldHTML("add", ["vision", "tool_use"])}
       <div class="form-columns">
         <input class="form-input" id="add-model-ctx" type="number" placeholder="上下文窗口 (可选)">
         <input class="form-input" id="add-model-out" type="number" placeholder="最大输出 (可选)">
@@ -960,6 +978,7 @@ export function confirmAddModel() {
   const ctx = parseInt($("add-model-ctx")?.value) || null;
   const maxOut = parseInt($("add-model-out")?.value) || null;
   _editModels.push({
+    source: "custom",
     id,
     name: $("add-model-name")?.value.trim() || id,
     capabilities: caps,
@@ -978,18 +997,12 @@ export function removeEditModel(idx) {
 export function editModel(idx) {
   const m = _editModels[idx];
   if (!m) return;
-  const hasVision = (m.capabilities || []).includes("vision");
-  const hasTool = (m.capabilities || []).includes("tool_use");
   showSheet(`<div class="sheet-body">
     <div class="sheet-title">编辑模型</div>
     <div class="form-stack" style="margin:16px 0">
       <input class="form-input" id="edit-model-id" value="${esc(m.id)}" placeholder="模型 ID (必填，如 gpt-4o)">
       <input class="form-input" id="edit-model-name" value="${esc(m.name || '')}" placeholder="显示名称 (可选)">
-      <div style="font-size:13px;color:var(--text-2)">能力标记 (勾选适用项):</div>
-      <div style="display:flex;gap:12px;flex-wrap:wrap">
-        <label><input type="checkbox" id="edit-cap-vision" ${hasVision ? 'checked' : ''}> 视觉</label>
-        <label><input type="checkbox" id="edit-cap-tool" ${hasTool ? 'checked' : ''}> 工具调用</label>
-      </div>
+      ${_modelCapsFieldHTML("edit", m.capabilities || [])}
       <div class="form-columns">
         <input class="form-input" id="edit-model-ctx" type="number" value="${m.context_window || ''}" placeholder="上下文窗口 (可选)">
         <input class="form-input" id="edit-model-out" type="number" value="${m.max_output || ''}" placeholder="最大输出 (可选)">
@@ -1012,6 +1025,7 @@ export function confirmEditModel(idx) {
   const ctx = parseInt($("edit-model-ctx")?.value) || null;
   const maxOut = parseInt($("edit-model-out")?.value) || null;
   _editModels[idx] = {
+    source: "custom",
     id,
     name: $("edit-model-name")?.value.trim() || id,
     capabilities: caps,
@@ -1309,6 +1323,7 @@ export function importImagePresetModels() {
         id: pm.id,
         name: pm.name || pm.id,
         type: pm.type || fallbackType,
+        source: "preset",
       });
       added++;
     }
@@ -1342,6 +1357,7 @@ export function confirmAddImageModel() {
   if (!id) { toast("模型 ID 不能为空", "error"); return; }
   if (_editImageModels.some(m => m.id === id)) { toast("模型已存在", "error"); return; }
   _editImageModels.push({
+    source: "custom",
     id,
     name: $("add-img-model-name")?.value.trim() || id,
     type: $("add-img-model-type")?.value || _imageDefaultTypeForPreset($("ipv-preset")?.value || "custom"),
@@ -1382,6 +1398,7 @@ export function confirmEditImageModel(idx) {
   if (!id) { toast("模型 ID 不能为空", "error"); return; }
   if (_editImageModels.some((m, i) => i !== idx && m.id === id)) { toast("模型 ID 已存在", "error"); return; }
   _editImageModels[idx] = {
+    source: "custom",
     id,
     name: $("edit-img-model-name")?.value.trim() || id,
     type: $("edit-img-model-type")?.value || _imageDefaultTypeForPreset($("ipv-preset")?.value || "custom"),
@@ -1650,25 +1667,31 @@ async function renderSettingsVoiceProviders() {
       </div>`;
       return;
     }
-    const testEntryCard = `<div class="card">
-      <div class="card-row" onclick="PawzoChat.openVoiceTest()">
-        <span class="row-icon primary">${iconHtml("ri-mic-line")}</span>
-        <div class="provider-summary">
-          <div class="row-label">语音测试</div>
-          <div class="form-label-secondary">选择服务商和模型试听语音</div>
+    const testEntryCard = `<div class="card" style="margin:8px 16px;cursor:pointer" onclick="PawzoChat.openVoiceTest()">
+      <div style="padding:14px 16px;display:flex;align-items:center;gap:12px">
+        <div style="width:36px;height:36px;border-radius:8px;background:var(--primary-light);display:flex;align-items:center;justify-content:center;color:var(--primary);flex-shrink:0;font-size:20px">
+          ${iconHtml("ri-mic-line")}
         </div>
-        <span class="row-arrow">›</span>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:15px;font-weight:600">语音测试</div>
+          <div style="font-size:12px;color:var(--text-3);margin-top:2px">选择服务商和模型试听语音</div>
+        </div>
+        <span style="color:var(--text-3);font-size:18px">›</span>
       </div>
     </div>`;
     const html = providers.map(p => {
+      const presetLabel = _voicePresetLabel(p.preset);
+      const tag = p.preset !== "custom"
+        ? `<span style="font-size:11px;color:var(--primary);background:var(--primary-light);padding:1px 6px;border-radius:4px">${esc(presetLabel)}</span>`
+        : `<span style="font-size:11px;color:var(--text-3)">自定义</span>`;
       const modelCount = (p.models || []).length;
-      return `<div class="card">
-        <div class="card-row" onclick="PawzoChat.pushPage('voiceProviderEdit',{name:'${esc(p.name)}'})">
-          <div class="provider-summary">
-            <div class="row-label">${esc(p.name)}</div>
-            <div class="form-label-secondary">${esc(_voicePresetLabel(p.preset))} · ${modelCount} 个模型</div>
+      return `<div class="card" style="margin:8px 16px;cursor:pointer" onclick="PawzoChat.pushPage('voiceProviderEdit',{name:'${esc(p.name)}'})">
+        <div style="padding:14px 16px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:15px;font-weight:600">${esc(p.name)}</span>
+            ${tag}
           </div>
-          <span class="row-arrow">›</span>
+          <div style="font-size:13px;color:var(--text-2);margin-top:4px">${modelCount} 个模型</div>
         </div>
       </div>`;
     }).join("");
@@ -1721,20 +1744,22 @@ async function renderVoiceProviderEdit(data) {
     <div class="card">
       <div class="form-group"><div class="form-row"><label>服务商</label><select id="vpv-preset" onchange="PawzoChat.onVoiceProviderPresetChange()">${presetOpts}</select></div></div>
       <div class="form-group"><div class="form-row"><label>名称</label><input id="vpv-name" value="${esc(isNew && !isCustom && p.preset ? (_voiceProviderPresets[p.preset]?.default_name || _voiceProviderPresets[p.preset]?.name || "") : p.name)}" placeholder="语音服务商名称"></div></div>
-      <div id="vpv-custom-fields" ${isCustom ? "" : "hidden"}>
-        <div class="form-group"><div class="form-row"><label>Base URL</label><input id="vpv-url" value="${esc(p.base_url)}" placeholder="https://api.example.com/v1" oninput="PawzoChat.updateVoiceProviderPreview()"></div><div class="form-hint">同一服务商的不同模型可走不同接口，请在每个模型上单独设置「调用方式」。</div></div>
+      <div id="vpv-custom-fields" style="${isCustom ? "" : "display:none"}">
+        <div class="form-group"><div class="form-row" style="padding-bottom:4px"><label>Base URL</label><input id="vpv-url" value="${esc(p.base_url)}" placeholder="https://api.example.com/v1" oninput="PawzoChat.updateVoiceProviderPreview()"></div><div class="form-hint" style="line-height:1.5">同一服务商的不同模型可走不同接口，请在每个模型上单独设置「调用方式」。</div></div>
       </div>
       <div class="form-group"><div class="form-row"><label>API Key</label><input type="password" id="vpv-key" placeholder="${p.api_key_set ? '已设置 (留空不修改)' : '输入 API Key'}"></div></div>
     </div>
-    <div class="card">
-      <div class="card-header">请求地址预览</div>
-      <div id="vpv-preview" class="form-hint provider-url-preview"></div>
+    <div class="card" style="margin-top:12px">
+      <div class="form-group"><div class="form-row" style="flex-direction:column;align-items:flex-start;gap:4px">
+        <label style="color:var(--text-3);font-size:12px">请求地址预览</label>
+        <span id="vpv-preview" style="font-size:13px;color:var(--text-2);word-break:break-all"></span>
+      </div></div>
     </div>
-    <div class="card">
-      <div class="card-header-row provider-model-header">
-        <span class="card-header">模型列表</span>
-        <div class="form-actions">
-          <button id="vpv-import-preset-btn" class="btn-outline btn-sm" onclick="PawzoChat.importVoicePresetModels()" ${isCustom ? 'hidden' : ''}>导入预设</button>
+    <div class="card" style="margin-top:12px">
+      <div class="card-header" style="display:flex;justify-content:space-between;align-items:center">
+        <span>模型列表</span>
+        <div style="display:flex;gap:8px">
+          <button id="vpv-import-preset-btn" class="btn-outline btn-sm" onclick="PawzoChat.importVoicePresetModels()" style="${isCustom ? 'display:none' : ''}">导入预设</button>
           <button class="btn-outline btn-sm" onclick="PawzoChat.addEditVoiceModel()">添加</button>
         </div>
       </div>
@@ -1757,22 +1782,21 @@ function _renderVoiceModelsList() {
   const el = $("vpv-models-list");
   if (!el) return;
   if (_editVoiceModels.length === 0) {
-    el.innerHTML = `<div class="card-empty-hint">暂无模型，点击"导入预设"或"添加"</div>`;
+    el.innerHTML = `<div style="padding:16px;text-align:center;color:var(--text-3);font-size:13px">暂无模型，点击"导入预设"或"添加"</div>`;
     return;
   }
   el.innerHTML = _editVoiceModels.map((m, i) => {
-    return `<div class="form-group model-row"><div class="form-row">
-      <div class="provider-summary">
-        <div>${esc(m.name || m.id)}</div>
-        <div class="form-label-secondary">${esc(m.id)}</div>
-        <span class="cap-tag">${esc(_voiceTypeLabel(m.type))}</span>
-        ${m.voice ? `<div class="form-label-secondary">默认音色：${esc(m.voice)}</div>` : ""}
+    const typeTag = `<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:var(--bg);color:var(--text-2);border:1px solid var(--divider)">${esc(_voiceTypeLabel(m.type))}</span>`;
+    return `<div class="model-row" style="padding:10px 16px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--divider)">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:14px;font-weight:500;display:flex;align-items:center;gap:6px">${esc(m.name || m.id)} ${typeTag}</div>
+        <div style="font-size:12px;color:var(--text-3);margin-top:2px">${esc(m.id)}${m.voice ? ` · 默认音色：${esc(m.voice)}` : ""}</div>
       </div>
-      <div class="form-actions">
-        <button class="btn-icon-sm" onclick="PawzoChat.editVoiceModel(${i})" title="编辑">${iconHtml("ri-edit-line")}</button>
+      <div style="display:flex;gap:4px;align-items:center">
+        <button class="btn-icon-sm" onclick="PawzoChat.editVoiceModel(${i})" title="编辑" style="font-size:14px">${iconHtml("ri-edit-line")}</button>
         <button class="btn-icon-sm" onclick="PawzoChat.removeEditVoiceModel(${i})" title="删除">&times;</button>
       </div>
-    </div></div>`;
+    </div>`;
   }).join("");
 }
 
@@ -1780,9 +1804,9 @@ export function onVoiceProviderPresetChange() {
   const preset = $("vpv-preset").value;
   const isCustom = preset === "custom";
   const fields = $("vpv-custom-fields");
-  if (fields) fields.hidden = !isCustom;
+  if (fields) fields.style.display = isCustom ? "" : "none";
   const importBtn = $("vpv-import-preset-btn");
-  if (importBtn) importBtn.hidden = isCustom;
+  if (importBtn) importBtn.style.display = isCustom ? "none" : "";
 
   if (!isCustom) {
     const info = _voiceProviderPresets[preset];
@@ -1822,6 +1846,7 @@ export function importVoicePresetModels() {
         id: pm.id,
         name: pm.name || pm.id,
         type: pm.type || fallbackType,
+        source: "preset",
       });
       added++;
     }
@@ -1833,17 +1858,17 @@ export function importVoicePresetModels() {
 export function addEditVoiceModel() {
   const preset = $("vpv-preset")?.value || "custom";
   const defaultType = _voiceDefaultTypeForPreset(preset);
-  showSheet(`<div class="sheet-body form-stack voice-model-sheet">
+  showSheet(`<div class="sheet-body voice-model-sheet">
     <div class="sheet-title">添加模型</div>
-    <div class="form-stack">
+    <div class="form-stack" style="margin:16px 0">
       <input class="form-input" id="add-voice-model-id" placeholder="模型 ID (必填，如 tts-1)">
       <input class="form-input" id="add-voice-model-name" placeholder="显示名称 (可选)">
       <div>
-        <label class="prompt-label" for="add-voice-model-type">调用方式</label>
+        <label for="add-voice-model-type" style="display:block;font-size:12px;color:var(--text-3);margin-bottom:4px">调用方式</label>
         <select class="form-input" id="add-voice-model-type" onchange="PawzoChat.refreshModelVoicePicker('add')">${_voiceModelTypeOptionsHTML(defaultType)}</select>
       </div>
       <div>
-        <label class="prompt-label" for="add-voice-model-voice">默认音色 (voice ID, 可选)</label>
+        <label for="add-voice-model-voice" style="display:block;font-size:12px;color:var(--text-3);margin-bottom:4px">默认音色 (voice ID, 可选)</label>
         <input class="form-input" id="add-voice-model-voice" placeholder="留空则在调用时手动指定" spellcheck="false" autocomplete="off">
         <div id="add-account-voices" hidden></div>
       </div>
@@ -1875,6 +1900,7 @@ export function confirmAddVoiceModel() {
   if (!id) { toast("模型 ID 不能为空", "error"); return; }
   if (_editVoiceModels.some(m => m.id === id)) { toast("模型已存在", "error"); return; }
   const entry = {
+    source: "custom",
     id,
     name: $("add-voice-model-name")?.value.trim() || id,
     type: $("add-voice-model-type")?.value || _voiceDefaultTypeForPreset($("vpv-preset")?.value || "custom"),
@@ -1896,17 +1922,17 @@ export function editVoiceModel(idx) {
   if (!m) return;
   const preset = $("vpv-preset")?.value || "custom";
   const currentType = m.type || _voiceDefaultTypeForPreset(preset);
-  showSheet(`<div class="sheet-body form-stack voice-model-sheet">
+  showSheet(`<div class="sheet-body voice-model-sheet">
     <div class="sheet-title">编辑模型</div>
-    <div class="form-stack">
+    <div class="form-stack" style="margin:16px 0">
       <input class="form-input" id="edit-voice-model-id" value="${esc(m.id)}" placeholder="模型 ID (必填)">
       <input class="form-input" id="edit-voice-model-name" value="${esc(m.name || '')}" placeholder="显示名称 (可选)">
       <div>
-        <label class="prompt-label" for="edit-voice-model-type">调用方式</label>
+        <label for="edit-voice-model-type" style="display:block;font-size:12px;color:var(--text-3);margin-bottom:4px">调用方式</label>
         <select class="form-input" id="edit-voice-model-type" onchange="PawzoChat.refreshModelVoicePicker('edit')">${_voiceModelTypeOptionsHTML(currentType)}</select>
       </div>
       <div>
-        <label class="prompt-label" for="edit-voice-model-voice">默认音色 (voice ID, 可选)</label>
+        <label for="edit-voice-model-voice" style="display:block;font-size:12px;color:var(--text-3);margin-bottom:4px">默认音色 (voice ID, 可选)</label>
         <input class="form-input" id="edit-voice-model-voice" value="${esc(m.voice || '')}" placeholder="留空则在调用时手动指定" spellcheck="false" autocomplete="off">
         <div id="edit-account-voices" hidden></div>
       </div>
@@ -1924,6 +1950,7 @@ export function confirmEditVoiceModel(idx) {
   if (!id) { toast("模型 ID 不能为空", "error"); return; }
   if (_editVoiceModels.some((m, i) => i !== idx && m.id === id)) { toast("模型 ID 已存在", "error"); return; }
   const entry = {
+    source: "custom",
     id,
     name: $("edit-voice-model-name")?.value.trim() || id,
     type: $("edit-voice-model-type")?.value || _voiceDefaultTypeForPreset($("vpv-preset")?.value || "custom"),
@@ -2163,7 +2190,7 @@ export async function runVoiceTest() {
   button.disabled = true;
   const isCurrent = () => revision === _voiceTestState.revision && $("vt-result") === resultEl;
   if (resultEl) {
-    resultEl.innerHTML = `<div class="form-stack voice-test-loading"><div class="spinner"></div><div class="form-label-secondary">合成中…</div></div>`;
+    resultEl.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px"><div class="spinner"></div><div style="color:var(--text-3);font-size:13px">合成中…</div></div>`;
   }
 
   const settings = { ..._voiceTestState.settings, provider, model, voice: voice.trim() };

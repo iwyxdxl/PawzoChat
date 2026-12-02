@@ -14,6 +14,7 @@ data/plugins/*
 key/
 tests/
 test/
+temp/
 scripts/
 *.b64
 *.pem

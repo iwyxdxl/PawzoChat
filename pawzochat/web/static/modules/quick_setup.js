@@ -22,6 +22,7 @@ import { avatarHtml, esc, iconHtml, CAP_ICONS, ILLEGAL_NAME_RE, escAttr, jsArg, 
 import { openCropModal } from "./contacts.js";
 import { switchTab } from "./navigation.js";
 import { fetchQrStatus, renderVerifyInput, clearVerifyInput } from "./qr_verify.js";
+import { mountQQBinding } from "./qq_binding.js";
 
 const SCREEN_ID = "quick-setup-screen";
 const STEP_LABELS = ["配置服务商", "新建角色", "绑定账号"];
@@ -40,6 +41,7 @@ let _qrSession = 0;   // monotonic; bumped per scan so a superseded scan's poll 
 // Step 3 channel picker state
 let _channels = [];            // from GET /api/accounts/channels (web channel excluded server-side)
 let _selectedChannelType = ""; // current dropdown value; "" = neutral placeholder
+let _disposeQQBinding = null;
 let _pendingFormChannel = "";  // channel_type of the form channel being submitted
 let _pendingFormFields = [];   // its declarative fields[] schema
 
@@ -81,6 +83,7 @@ function _pawapiRegisterUrl() {
    ================================================================ */
 
 async function _finishWizard() {
+  _stopAccountBinding();
   // If user left telemetry ON in step 4, save it and send the event immediately.
   if (_step4TelemetryEnabled) {
     try {
@@ -90,7 +93,6 @@ async function _finishWizard() {
   }
 
   try { await api.post("/api/setup/skip", {}); } catch (_) { /* best-effort */ }
-  _qrPolling = false;
   _pendingImportFile = null;
   _createMode = "manual";
   _importIncludeWorldbook = true;
@@ -149,7 +151,7 @@ function _step1Html() {
       <div class="qs-step-body"><span>打开 <a id="qs-pawapi-register-link" href="${_pawapiRegisterUrl()}" target="_blank" rel="noopener">paw.v1chat.cc</a> 注册 PawAPI 账号</span></div>
     </div>
     <div class="qs-step"><span class="qs-step-num">2</span>
-      <div class="qs-step-body"><span>进入控制台 → 令牌管理 → 找到初始令牌 → 点击复制</span></div>
+      <div class="qs-step-body"><span>进入控制台 → API 密钥 → 找到初始令牌 → 点击复制</span></div>
     </div>
     <div class="qs-step"><span class="qs-step-num">3</span>
       <div class="qs-step-body"><span>将令牌粘贴到下方输入框</span></div>
@@ -167,7 +169,7 @@ function _step1Html() {
   </div>
 
   <div class="qs-footer">
-    <p class="qs-migrate">${iconHtml("ri-information-line", "qs-migrate-icon")}<span>如果您不想使用 PawAPI，或已拥有其他服务商的 API Key，可以跳过此步骤，稍后在设置 → 服务商管理中手动添加。请放心，PawzoChat 的所有功能均可正常使用。</span></p>
+    <p class="qs-migrate">${iconHtml("ri-information-line", "qs-migrate-icon")}<span>如果您不想使用 PawAPI，或已拥有其他服务商的 API Key，可以跳过此步骤，稍后在设置 → 对话服务商中手动添加。请放心，PawzoChat 的所有功能均可正常使用。</span></p>
   </div>`;
 }
 
@@ -700,20 +702,61 @@ export function qsToggleStep4Telemetry() {
   }
 }
 
+function _stopAccountBinding() {
+  _disposeQQBinding?.();
+  _disposeQQBinding = null;
+  _qrPolling = false;
+  ++_qrSession;
+}
+
 /* Build the QR area or declarative form for the currently selected channel. */
-function _renderChannelBody() {
-  _qrPolling = false;   // kill any prior QR poll before swapping the DOM it writes to
+function _renderChannelBody(manual = false) {
+  _stopAccountBinding();
   const body = document.getElementById("qs-channel-body");
   if (!body) return;
 
   const ch = _channels.find(c => c.type === _selectedChannelType);
   if (!ch) { body.innerHTML = ""; return; }
 
-  if (ch.method === "qr") {
+  if (ch.type === "qq" && ch.method === "qr" && !manual) {
+    body.innerHTML = '<div id="qs-qq-binding"></div>';
+    const root = document.getElementById("qs-qq-binding");
+    const personaId = _newPersonaId;
+    const session = _qrSession;
+    const active = () => session === _qrSession && root.isConnected;
+    _disposeQQBinding = mountQQBinding(root, {
+      onManual: () => _renderChannelBody(true),
+      onSuccess: async ({ bot_id: botId, existing }) => {
+        if (existing) {
+          _qsToast("QQ 账号已连接，保留原有角色绑定", "success");
+        } else if (botId && personaId) {
+          try {
+            const res = await api.post(`/api/conversations/${personaId}/wechat-link`, { account_id: botId });
+            if (!active()) return;
+            _qsToast(res.status >= 400 ? (res.data?.error || "已添加，可稍后绑定角色") : "QQ 账号已绑定到新角色", res.status >= 400 ? "error" : "success");
+          } catch (_) {
+            if (!active()) return;
+            _qsToast("已添加，可稍后绑定角色", "error");
+          }
+        } else {
+          _qsToast("QQ 账号添加成功", "success");
+        }
+        if (active()) _refreshStep3();
+      },
+    });
+  } else if (ch.method === "qr" && !manual) {
     body.innerHTML = `<div id="qs-qr-area"></div>`;
     _startQrScan();
   } else {
     body.innerHTML = _channelFormHtml(ch);
+    if (ch.type === "qq") {
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "btn-text";
+      back.textContent = "返回扫码";
+      back.addEventListener("click", () => _renderChannelBody());
+      body.prepend(back);
+    }
   }
 }
 
@@ -805,7 +848,7 @@ async function _renderStep3() {
     // channel) and auto-start its scan for a frictionless first-run; has
     // accounts → neutral placeholder, user picks a channel to add.
     if (accounts.length === 0) {
-      const wc = _channels.find(c => c.method === "qr") || _channels[0];
+      const wc = _channels.find(c => c.type === "wechat") || _channels[0];
       _selectedChannelType = wc ? wc.type : "";
     } else {
       _selectedChannelType = "";
@@ -821,6 +864,7 @@ async function _renderStep3() {
    ================================================================ */
 
 async function _goToStep(n) {
+  _stopAccountBinding();
   _currentStep = n;
   if (n === 2) {
     const card = document.querySelector(`#${SCREEN_ID} .qs-card`);
@@ -968,6 +1012,9 @@ async function _pollQr(qrcode, session, deadline = Date.now() + 5 * 60 * 1000) {
 }
 
 async function _refreshStep3() {
+  if (_currentStep !== 3) return;
+  _stopAccountBinding();
+  const session = _qrSession;
   // Always return the add-account section to the neutral placeholder after a
   // refresh: _step3Html renders an empty #qs-channel-body and we don't re-call
   // _renderChannelBody here, so leaving a channel selected would show a
@@ -976,6 +1023,7 @@ async function _refreshStep3() {
   _pendingFormChannel = "";
   _pendingFormFields = [];
   const { accounts, links } = await _loadStep3Data();
+  if (_currentStep !== 3 || session !== _qrSession) return;
   const body = document.querySelector(`#${SCREEN_ID} .qs-step-body-container`);
   if (body) {
     body.innerHTML = _step3Html(accounts, links);

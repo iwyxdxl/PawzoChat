@@ -89,6 +89,7 @@ class Channel(ABC):
         """Describe how an account of this channel is added.
 
         Returns a dict like ``{"method": "qr"|"form"|"none", "fields": [...]}``.
+        Optional ``methods`` lists supported alternatives; ``method`` is the default.
         Each field is ``{"key", "label", "type"?, "secret"?, "required"?,
         "placeholder"?}``. ``method == "none"`` means the channel is not
         user-addable (e.g. the web channel).
@@ -98,7 +99,7 @@ class Channel(ABC):
     def validate_and_create(self, fields: dict) -> Account:
         """Build and validate an :class:`Account` from submitted form fields.
 
-        Only meaningful for ``method == "form"`` channels. Raise ``ValueError``
+        Only meaningful for channels supporting ``form``. Raise ``ValueError``
         with a user-facing message on invalid input.
         """
         raise NotImplementedError(

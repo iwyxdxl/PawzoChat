@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""REST API for WeChat bot account management."""
+"""REST API for channel accounts and WeChat / QQ QR binding."""
 
 from __future__ import annotations
 
@@ -69,6 +69,7 @@ def list_channel_types():
             "type": channel.channel_type,
             "name": channel.display_name,
             "method": form.get("method", "form"),
+            "methods": form.get("methods", [form.get("method", "form")]),
             "fields": form.get("fields", []),
             "hint": form.get("hint", ""),
         })
@@ -93,7 +94,8 @@ def create_account():
     channel = app.channel_registry.get(channel_type, default=None)
     if channel is None:
         return jsonify({"error": f"未知通道: {channel_type}"}), 400
-    if channel.account_form().get("method") != "form":
+    form = channel.account_form()
+    if "form" not in form.get("methods", [form.get("method")]):
         return jsonify({"error": "该通道不支持表单添加"}), 400
 
     try:
@@ -104,16 +106,58 @@ def create_account():
         logger.exception("创建账号失败 channel=%s", channel_type)
         return jsonify({"error": "创建账号失败，请稍后重试"}), 500
 
-    if any(a.bot_id == account.bot_id for a in app.accounts):
-        return jsonify({"error": "该账号已存在"}), 409
-
-    app._auth_manager._add_and_save(account)
-    app._start_account(account)
+    with app._accounts_lock:
+        if any(a.bot_id == account.bot_id for a in app.accounts):
+            return jsonify({"error": "该账号已存在"}), 409
+        app._auth_manager._add_and_save(account)
+        app._start_account(account)
     return jsonify({
         "ok": True,
         "bot_id": account.bot_id,
         "channel_type": account.channel_type,
     })
+
+
+def _qq_qr_response(data):
+    data = dict(data)
+    url = data.pop("qr_url", None)
+    if url:
+        data["qr_image"] = _generate_qr_base64(url, border=4)
+    return jsonify(data)
+
+
+@api_accounts_bp.route("/qq/qr/start", methods=["POST"])
+def qq_qr_start():
+    from pawzochat.transport.qq.binding import BindError
+    try:
+        return _qq_qr_response(get_app().qq_binding.start())
+    except BindError as exc:
+        return jsonify({"status": "error", "error": str(exc)}), 502
+    except Exception:
+        logger.warning("获取 QQ 二维码失败")
+        return jsonify({"status": "error", "error": "获取二维码失败，请重试"}), 502
+
+
+def _qq_session_id():
+    data = request.get_json(silent=True)
+    sid = data.get("session_id") if isinstance(data, dict) else None
+    return sid if isinstance(sid, str) and 0 < len(sid) <= 128 else None
+
+
+@api_accounts_bp.route("/qq/qr/poll", methods=["POST"])
+def qq_qr_poll():
+    sid = _qq_session_id()
+    if not sid:
+        return jsonify({"status": "error", "error": "扫码任务无效，请重新开始"}), 400
+    return _qq_qr_response(get_app().qq_binding.poll(sid))
+
+
+@api_accounts_bp.route("/qq/qr/cancel", methods=["POST"])
+def qq_qr_cancel():
+    sid = _qq_session_id()
+    if sid:
+        get_app().qq_binding.cancel(sid)
+    return jsonify({"ok": True})
 
 
 @api_accounts_bp.route("/qr/start", methods=["POST"])
@@ -224,12 +268,14 @@ def update_account(bot_id: str):
     app = get_app()
     data = request.get_json() or {}
 
-    for acc in app.accounts:
-        if acc.bot_id == bot_id:
-            if "note" in data:
-                acc.note = data["note"]
-            app._auth_manager.update_account(acc)
-            return jsonify({"ok": True})
+    # Serialize note writes with QR rebinds, which replace persisted credentials.
+    with app._accounts_lock:
+        for acc in app.accounts:
+            if acc.bot_id == bot_id:
+                if "note" in data:
+                    acc.note = data["note"]
+                app._auth_manager.update_account(acc)
+                return jsonify({"ok": True})
 
     return jsonify({"error": "Account not found"}), 404
 
@@ -237,6 +283,9 @@ def update_account(bot_id: str):
 @api_accounts_bp.route("/<path:bot_id>", methods=["DELETE"])
 def delete_account(bot_id: str):
     app = get_app()
+
+    if getattr(app, "qq_binding", None):
+        app.qq_binding.account_deleted(bot_id)
 
     with app._accounts_lock:
         acc = next((a for a in app.accounts if a.bot_id == bot_id), None)
@@ -261,12 +310,12 @@ def delete_account(bot_id: str):
 
 # ---- Helpers ----
 
-def _generate_qr_base64(content: str) -> str:
+def _generate_qr_base64(content: str, *, border: int = 2) -> str:
     import qrcode
 
     qr = qrcode.QRCode(
         version=1, error_correction=qrcode.constants.ERROR_CORRECT_L,
-        box_size=8, border=2,
+        box_size=8, border=border,
     )
     qr.add_data(content)
     qr.make(fit=True)

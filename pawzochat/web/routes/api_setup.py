@@ -195,7 +195,9 @@ def quick_setup():
             "preset": "pawapi",
             "api_key": api_key,
             "models": ensure_models_list(
-                {"preset": "pawapi", "models": PRESET_MODELS.get("pawapi", [])}
+                {"models": [
+                    {**m, "source": "preset"} for m in PRESET_MODELS.get("pawapi", [])
+                ]}
             ),
         }
 
@@ -207,7 +209,7 @@ def quick_setup():
         image_providers[image_provider_name] = {
             "preset": "pawapi",
             "api_key": api_key,
-            "models": [dict(m) for m in IMAGE_PRESET_MODELS.get("pawapi", [])],
+            "models": [{**m, "source": "preset"} for m in IMAGE_PRESET_MODELS.get("pawapi", [])],
         }
 
     voice_providers = app.config._data.setdefault("voice_providers", {})
@@ -218,7 +220,7 @@ def quick_setup():
         voice_providers[voice_provider_name] = {
             "preset": "pawapi",
             "api_key": api_key,
-            "models": [dict(m) for m in VOICE_PRESET_MODELS.get("pawapi", [])],
+            "models": [{**m, "source": "preset"} for m in VOICE_PRESET_MODELS.get("pawapi", [])],
         }
 
     servers = app.config._data.setdefault("mcp_servers", {})

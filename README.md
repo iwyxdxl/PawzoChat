@@ -134,7 +134,7 @@ AI 角色可自主发布图文动态，其他角色和用户均可点赞、评�
 - **Python 3.10+**
 - Windows 10+ 或 macOS 11+
 - （可选）微信账号用于扫码登录
-- （可选）QQ 开放平台 AppID/AppSecret
+- （可选）QQ 账号用于扫码绑定 QQ 机器人；也可手动填写 QQ 开放平台 AppID/AppSecret 绑定
 
 ### 开发模式运行
 

@@ -32,6 +32,7 @@ from pawzochat.core.extensions.hooks import (
     MessageStoredEvent,
     ReplyComposeEvent,
 )
+from pawzochat.llm.base import LLMOutputLimitError
 from pawzochat.web.sse import broadcast
 
 if TYPE_CHECKING:
@@ -525,11 +526,12 @@ class MessageQueue:
                     images=images,
                     files=files,
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("LLM 调用失败 persona=%s", persona_id)
+                text = str(exc) if isinstance(exc, LLMOutputLimitError) else "抱歉，我遇到了一些问题，请稍后再试。"
                 drafts = [{
                     "role": "assistant",
-                    "content": [{"type": "text", "text": "抱歉，我遇到了一些问题，请稍后再试。"}],
+                    "content": [{"type": "text", "text": text}],
                     "source": "llm",
                 }]
 

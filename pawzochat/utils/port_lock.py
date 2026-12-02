@@ -75,12 +75,16 @@ def _pids_listening_on_port(port: int) -> set[int]:
         return pids
 
     # POSIX: prefer lsof
-    r = subprocess.run(
-        ["lsof", "-iTCP:%d" % port, "-sTCP:LISTEN", "-t", "-n", "-P"],
-        capture_output=True,
-        text=True,
-    )
-    if r.returncode == 0 and r.stdout.strip():
+    try:
+        r = subprocess.run(
+            ["lsof", "-iTCP:%d" % port, "-sTCP:LISTEN", "-t", "-n", "-P"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        # lsof 不存在或无法执行时，继续尝试 ss
+        r = None
+    if r is not None and r.returncode == 0 and r.stdout.strip():
         for line in r.stdout.strip().splitlines():
             try:
                 pids.add(int(line.strip()))
@@ -88,13 +92,18 @@ def _pids_listening_on_port(port: int) -> set[int]:
                 continue
         return pids
 
-    # Fallback: parse `ss -lntp` (Linux)
-    r = subprocess.run(
-        ["ss", "-lntp"],
-        capture_output=True,
-        text=True,
-        errors="replace",
-    )
+    # Fallback: parse `ss -lntp` (Linux only; macOS has no ss)
+    if not sys.platform.startswith("linux"):
+        return pids
+    try:
+        r = subprocess.run(
+            ["ss", "-lntp"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except OSError:
+        return pids
     if r.returncode != 0 or not r.stdout:
         return pids
     # users:(("python",pid=12345,fd=3))

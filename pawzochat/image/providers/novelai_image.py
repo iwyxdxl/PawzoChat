@@ -45,12 +45,9 @@ _NAI_NORMAL_PRESETS: tuple[tuple[int, int], ...] = (
 )
 
 
-def is_novelai_v4_model(model: str) -> bool:
-    """v4/v4.5 models don't support v3's Vibe Transfer fields
-    (reference_image_multiple, etc.) — passing them gets rejected upstream
-    with HTTP 500. ``nai-diffusion-3`` / ``-furry-3`` still use the v3 protocol.
-    """
-    return model.startswith("nai-diffusion-4")
+def uses_novelai_v4_prompt(model: str) -> bool:
+    """Keep v3 reference fields out of models using structured captions."""
+    return model.startswith(("nai-diffusion-4", "nai-diffusion-5"))
 
 
 def _snap_to_nai_normal_size(width: int, height: int) -> tuple[int, int]:
@@ -96,14 +93,13 @@ class NovelAIImageProvider(ImageProvider):
         if seed < 0:
             seed = random.randint(0, 9_999_999_999)
 
-        is_v4 = is_novelai_v4_model(model)
+        is_v4 = uses_novelai_v4_prompt(model)
         raw_ref_count = len(reference_images or [])
 
-        # v4/v4.5 no longer support v3's Vibe Transfer (reference_image_multiple,
-        # etc.) — passing them triggers HTTP 500. Just drop the reference images here and leave an INFO note for the user.
+        # These models use a different reference protocol from v3 Vibe Transfer.
         if is_v4 and raw_ref_count > 0:
             logger.info(
-                "NovelAI v4/v4.5 不支持 v3 风格的参考图（model=%s），已忽略 %d 张参考图",
+                "NovelAI v4/v4.5/v5 不支持 v3 风格的参考图（model=%s），已忽略 %d 张参考图",
                 model, raw_ref_count,
             )
             effective_refs: list[tuple[bytes, str]] = []
@@ -114,7 +110,7 @@ class NovelAIImageProvider(ImageProvider):
         ref_total_bytes = sum(len(b) for (b, _) in effective_refs)
 
         params = {
-            "params_version": 3,
+            "params_version": 4 if model.startswith("nai-diffusion-5") else 3,
             "prefer_brownian": True,
             "negative_prompt": negative_prompt,
             "width": int(width),

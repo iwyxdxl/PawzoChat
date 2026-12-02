@@ -20,6 +20,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from google.genai.types import Content
 
 
 @dataclass
@@ -72,6 +76,12 @@ class LLMResponse:
     reasoning_content: str | None = None
     # Live Responses output for the next tool iteration; never stored in history.
     responses_output_items: list[dict] | None = None
+    # Gemini verifies signatures on the original parts of each live tool step.
+    gemini_content: Content | None = None
+
+
+class LLMOutputLimitError(RuntimeError):
+    """The output budget ran out before a usable reply or tool call."""
 
 
 class LLMProvider(ABC):

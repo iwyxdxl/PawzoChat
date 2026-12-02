@@ -89,17 +89,6 @@ DIALECTS = {"auto": "自动", "普通话": "普通话", "粤语": "粤语", "四
 RATES = {"auto": "自动", "slow": "慢", "slightly_slow": "稍慢", "normal": "正常", "slightly_fast": "稍快", "fast": "快"}
 
 
-def control_family(provider_cfg: dict, model_entry: dict) -> str:
-    preset = provider_cfg.get("preset")
-    if preset in ("minimaxi", "pawapi"):
-        return "minimax"
-    if preset == "elevenlabs":
-        return "elevenlabs"
-    if preset == "mimo":
-        return "mimo"
-    return {"minimaxi_tts": "minimax", "mimo_tts": "mimo", "elevenlabs_tts": "elevenlabs"}.get(model_entry.get("type"), "openai")
-
-
 def control_description(family: str) -> dict:
     if family == "elevenlabs":
         return {"family": family, "stability": {"min": 0, "max": 1, "step": 0.01},

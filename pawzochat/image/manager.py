@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 
+from pawzochat.core.model_presets import match_provider_preset
 from pawzochat.image.base import ImageProvider
 from pawzochat.image.providers.gemini_chat_image import GeminiChatImageProvider
 from pawzochat.image.providers.gemini_image import GeminiImageProvider
@@ -68,25 +69,38 @@ IMAGE_PROVIDER_PRESETS: dict[str, dict] = {
 
 IMAGE_PRESET_MODELS: dict[str, list[dict]] = {
     "pawapi": [
+        # Relay IDs verified against https://paw.v1chat.cc/v1/models on 2026-11-12.
+        # Live generation verified for this relay alias; upstream Sunburst/Flare IDs have no channel.
+        {"id": "gpt-image-2.5", "name": "GPT Image 2.5", "type": "openai_image"},
         {"id": "gpt-image-2", "name": "GPT Image 2", "type": "openai_image"},
         {"id": "gemini-3.1-flash-image-preview", "name": "Nano Banana 2", "type": "gemini_chat_image"},
         {"id": "gemini-2.5-flash-image-preview", "name": "Nano Banana", "type": "gemini_chat_image"},
         {"id": "gemini-3-pro-image-preview", "name": "Nano Banana Pro", "type": "gemini_chat_image"},
     ],
     "openai": [
+        # https://developers.openai.com/api/docs/models (verified 2026-12-03).
+        {"id": "gpt-image-2.6-sunburst", "name": "GPT Image 2.6 Sunburst", "type": "openai_image"},
+        {"id": "gpt-image-2.6-flare", "name": "GPT Image 2.6 Flare", "type": "openai_image"},
+        {"id": "gpt-image-2.5-sunburst", "name": "GPT Image 2.5 Sunburst", "type": "openai_image"},
+        {"id": "gpt-image-2.5-flare", "name": "GPT Image 2.5 Flare", "type": "openai_image"},
+        # GPT Image 2 retires on 2027-02-10.
+        # https://developers.openai.com/api/docs/deprecations
         {"id": "gpt-image-2", "name": "GPT Image 2", "type": "openai_image"},
-        {"id": "gpt-image-1.5", "name": "GPT Image 1.5", "type": "openai_image"},
-        {"id": "gpt-image-1", "name": "GPT Image 1", "type": "openai_image"},
-        {"id": "gpt-image-1-mini", "name": "GPT Image 1 Mini", "type": "openai_image"},
-        {"id": "dall-e-3", "name": "DALL·E 3", "type": "openai_image"},
-        {"id": "dall-e-2", "name": "DALL·E 2", "type": "openai_image"},
     ],
     "google": [
-        {"id": "gemini-3.1-flash-image-preview", "name": "Nano Banana 2", "type": "gemini_image"},
-        {"id": "gemini-3-pro-image-preview", "name": "Nano Banana Pro", "type": "gemini_image"},
+        # https://aistudio.google.com/docs/image-generation (verified 2026-11-12).
+        # Preview IDs retired on 2026-06-25; use the stable IDs directly.
+        {"id": "gemini-nano-banana-2.1", "name": "Nano Banana 2.1", "type": "gemini_image"},
+        {"id": "gemini-3.1-flash-lite-image", "name": "Nano Banana 2 Lite", "type": "gemini_image"},
+        {"id": "gemini-3.1-flash-image", "name": "Nano Banana 2", "type": "gemini_image"},
+        {"id": "gemini-3-pro-image", "name": "Nano Banana Pro", "type": "gemini_image"},
         {"id": "gemini-2.5-flash-image", "name": "NanoBanana", "type": "gemini_image"},
     ],
     "novelai": [
+        # IDs verified in https://novelai.net/image on 2026-11-12.
+        # https://docs.novelai.net/en/image/models/
+        {"id": "nai-diffusion-5-full", "name": "NAI Diffusion v5 Full", "type": "novelai_image"},
+        {"id": "nai-diffusion-5-curated", "name": "NAI Diffusion v5 Curated", "type": "novelai_image"},
         {"id": "nai-diffusion-4-5-full", "name": "NAI Diffusion v4.5 Full", "type": "novelai_image"},
         {"id": "nai-diffusion-4-5-curated", "name": "NAI Diffusion v4.5 Curated", "type": "novelai_image"},
         {"id": "nai-diffusion-4-full", "name": "NAI Diffusion v4 Full", "type": "novelai_image"},
@@ -133,7 +147,7 @@ MODEL_TYPE_OPTIONS: list[dict] = [
 VALID_MODEL_TYPES: set[str] = {opt["value"] for opt in MODEL_TYPE_OPTIONS}
 
 
-def _preset_default_type(preset: str) -> str:
+def _preset_default_type(preset: str | None) -> str:
     info = IMAGE_PROVIDER_PRESETS.get(preset)
     return info["default_model_type"] if info else "openai_image"
 
@@ -141,7 +155,7 @@ def _preset_default_type(preset: str) -> str:
 def resolve_model_type(provider_cfg: dict, model_entry: dict) -> str:
     """Pick the type for one model: ``model.type`` or the preset default."""
     return model_entry.get("type") or _preset_default_type(
-        provider_cfg.get("preset", "custom"),
+        match_provider_preset(provider_cfg, IMAGE_PROVIDER_PRESETS),
     )
 
 
@@ -158,6 +172,7 @@ def ensure_image_models_list(provider_cfg: dict) -> list[dict]:
             "id": m.get("id", ""),
             "name": m.get("name", m.get("id", "")),
             "type": resolve_model_type(provider_cfg, m),
+            "source": m.get("source", "custom"),
         }
         for m in (provider_cfg.get("models") or [])
     ]

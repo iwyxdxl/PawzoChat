@@ -29,6 +29,7 @@ from pawzochat.channels.registry import ChannelRegistry
 from pawzochat.channels.web import WebChannel
 from pawzochat.channels.wechat import WeChatChannel
 from pawzochat.core.config import ConfigManager
+from pawzochat.core.model_presets import sync_all_model_presets
 from pawzochat.core.extensions.manager import ExtensionManager
 from pawzochat.core.extensions.installer import PluginInstaller
 from pawzochat.image.manager import ImageManager
@@ -53,6 +54,7 @@ from pawzochat.store.group_conversation import GroupConversationStore
 from pawzochat.store.moments import MomentsStore
 from pawzochat.transport.auth import AuthManager
 from pawzochat.transport.models import Account
+from pawzochat.transport.qq.binding import QQBindingService
 from pawzochat.utils.log import resolve_log_level, setup_logging
 from pawzochat.utils.port_lock import ensure_listen_port_free
 
@@ -101,6 +103,7 @@ class App:
         # (create/QR-confirm append vs delete reassign). RLock so a locked
         # caller can call helpers that re-take it without deadlocking.
         self._accounts_lock = threading.RLock()
+        self.qq_binding = QQBindingService(self)
         self._auth_manager: AuthManager | None = None
         self._web_servers: list = []
         self._shutdown_event = threading.Event()
@@ -115,6 +118,9 @@ class App:
 
     def start(self):
         self.config.load()
+
+        if sync_all_model_presets(self.config._data):
+            self.config.save()
 
         setup_logging(resolve_log_level(self.config.get("log_level", default="info")))
         logger.info("=" * 50)
@@ -275,6 +281,7 @@ class App:
         wd = threading.Timer(5.0, _watchdog)
         wd.daemon = True
         wd.start()
+        self.qq_binding.shutdown()
         self.installer.stop()
 
         # Best-effort offline notify, fired FIRST and concurrently (no join) so
@@ -316,6 +323,10 @@ class App:
         from cheroot.wsgi import Server as WSGIServer
 
         from pawzochat.web.app import SecretPrefixMiddleware, create_app
+        from pawzochat.web.sse import MAX_SSE_CLIENTS
+
+        # Every open SSE stream holds a worker thread; keep spares for normal requests.
+        numthreads = MAX_SSE_CLIENTS + 10
 
         port = int(self.config.get("web", "port", default=62000))
         ensure_listen_port_free(port, "127.0.0.1", label="本地面板")
@@ -323,7 +334,7 @@ class App:
         flask_app = create_app(self)
         flask_app.config["LOCAL_LISTEN_PORT"] = port
 
-        local_server = WSGIServer(("127.0.0.1", port), flask_app)
+        local_server = WSGIServer(("127.0.0.1", port), flask_app, numthreads=numthreads)
         self._web_servers.append(local_server)
         threading.Thread(
             target=local_server.safe_start,
@@ -356,7 +367,7 @@ class App:
                 public_mw = SecretPrefixMiddleware(flask_app.wsgi_app, secret)
                 flask_app.config["PUBLIC_MIDDLEWARE"] = public_mw
 
-                public_server = WSGIServer(("0.0.0.0", public_port), public_mw)
+                public_server = WSGIServer(("0.0.0.0", public_port), public_mw, numthreads=numthreads)
                 public_server.ssl_adapter = BuiltinSSLAdapter(
                     str(cert_path), str(key_path),
                 )

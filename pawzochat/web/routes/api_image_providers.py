@@ -117,6 +117,7 @@ def _normalize_models_payload(models, provider_cfg) -> tuple[list[dict], str | N
         entry = {
             "id": mid,
             "name": m.get("name") or mid,
+            "source": "preset" if m.get("source") == "preset" else "custom",
         }
         # Honor explicit type if given; else fall back through resolver.
         t = m.get("type")
@@ -246,6 +247,7 @@ def add_image_model(name: str):
             return jsonify({"error": f"模型「{model_id}」已存在"}), 409
 
         new_entry = {
+            "source": "custom",
             "id": model_id,
             "name": data.get("name", model_id),
             "type": mtype or resolve_model_type(provider_cfg, {"id": model_id}),
@@ -256,7 +258,7 @@ def add_image_model(name: str):
     return jsonify({"ok": True}), 201
 
 
-@api_image_providers_bp.route("/<name>/models/<model_id>", methods=["PUT"])
+@api_image_providers_bp.route("/<name>/models/<path:model_id>", methods=["PUT"])
 def update_image_model(name: str, model_id: str):
     app = get_app()
     data = request.get_json(force=True)
@@ -279,12 +281,13 @@ def update_image_model(name: str, model_id: str):
                 return jsonify({"error": f"不支持的调用方式: {data['type']}"}), 400
             target["type"] = data["type"]
 
+        target["source"] = "custom"
         app.config.save()
         _reinit_image(app)
     return jsonify({"ok": True})
 
 
-@api_image_providers_bp.route("/<name>/models/<model_id>", methods=["DELETE"])
+@api_image_providers_bp.route("/<name>/models/<path:model_id>", methods=["DELETE"])
 def delete_image_model(name: str, model_id: str):
     app = get_app()
     with app.config.lock:

@@ -31,8 +31,8 @@ from __future__ import annotations
 
 import logging
 
+from pawzochat.core.model_presets import match_provider_preset
 from pawzochat.voice.base import VoiceProvider
-from pawzochat.voice.settings import control_family
 from pawzochat.voice.providers.mimo_tts import MimoTTSProvider
 from pawzochat.voice.providers.elevenlabs_tts import ElevenLabsTTSProvider
 from pawzochat.voice.providers.minimaxi_tts import MiniMaxTTSProvider
@@ -52,6 +52,7 @@ VOICE_PROVIDER_PRESETS: dict[str, dict] = {
         "name": "MiniMax",
         "default_name": "MiniMax",
         "base_url": "https://api.minimaxi.com",
+        "base_url_aliases": ["https://api.minimax.cn"],
         "default_model_type": "minimaxi_tts",
         "endpoint_path": "/v1/t2a_v2",
     },
@@ -79,30 +80,35 @@ VOICE_PROVIDER_PRESETS: dict[str, dict] = {
 }
 
 VOICE_PRESET_MODELS: dict[str, list[dict]] = {
+    # Verified 2026-11-12: https://elevenlabs.io/docs/overview/models
+    # v4 Turbo uses Text to Dialogue WebSocket, not this HTTP TTS adapter.
     "elevenlabs": [{"id": "eleven_v4", "name": "Eleven v4", "type": "elevenlabs_tts"}],
     "minimaxi": [
-        {"id": "speech-02-hd", "name": "Speech 02 HD", "type": "minimaxi_tts"},
-        {"id": "speech-02-turbo", "name": "Speech 02 Turbo", "type": "minimaxi_tts"},
-        {"id": "speech-2.6-hd", "name": "Speech 2.6 HD", "type": "minimaxi_tts"},
-        {"id": "speech-2.6-turbo", "name": "Speech 2.6 Turbo", "type": "minimaxi_tts"},
+        # https://platform.minimax.cn/docs/api-reference/speech-t2a-http
         {"id": "speech-2.8-hd", "name": "Speech 2.8 HD", "type": "minimaxi_tts"},
         {"id": "speech-2.8-turbo", "name": "Speech 2.8 Turbo", "type": "minimaxi_tts"},
+        {"id": "speech-2.6-hd", "name": "Speech 2.6 HD", "type": "minimaxi_tts"},
+        {"id": "speech-2.6-turbo", "name": "Speech 2.6 Turbo", "type": "minimaxi_tts"},
+        {"id": "speech-02-hd", "name": "Speech 02 HD", "type": "minimaxi_tts"},
+        {"id": "speech-02-turbo", "name": "Speech 02 Turbo", "type": "minimaxi_tts"},
     ],
     "mimo": [
+        # https://mimo.xiaomi.com/mimo-v2-5-tts — stock-voice synthesis only.
         {"id": "mimo-v2.5-tts", "name": "MiMo v2.5 TTS", "type": "mimo_tts"},
     ],
     "openai_compatible": [
+        # Callable until 2027-01-06; successors use a different Realtime API.
+        # https://developers.openai.com/api/docs/deprecations
         {"id": "gpt-4o-mini-tts", "name": "GPT-4o Mini TTS", "type": "openai_tts"},
-        {"id": "tts-1", "name": "TTS 1", "type": "openai_tts"},
-        {"id": "tts-1-hd", "name": "TTS 1 HD", "type": "openai_tts"},
     ],
     "pawapi": [
-        {"id": "speech-02-hd", "name": "Speech 02 HD", "type": "openai_tts"},
-        {"id": "speech-02-turbo", "name": "Speech 02 Turbo", "type": "openai_tts"},
-        {"id": "speech-2.6-hd", "name": "Speech 2.6 HD", "type": "openai_tts"},
-        {"id": "speech-2.6-turbo", "name": "Speech 2.6 Turbo", "type": "openai_tts"},
+        # https://paw.v1chat.cc/v1/models checked 2026-11-12.
         {"id": "speech-2.8-hd", "name": "Speech 2.8 HD", "type": "openai_tts"},
         {"id": "speech-2.8-turbo", "name": "Speech 2.8 Turbo", "type": "openai_tts"},
+        {"id": "speech-2.6-hd", "name": "Speech 2.6 HD", "type": "openai_tts"},
+        {"id": "speech-2.6-turbo", "name": "Speech 2.6 Turbo", "type": "openai_tts"},
+        {"id": "speech-02-hd", "name": "Speech 02 HD", "type": "openai_tts"},
+        {"id": "speech-02-turbo", "name": "Speech 02 Turbo", "type": "openai_tts"},
     ],
 }
 
@@ -323,16 +329,7 @@ VOICE_CATALOGS: dict[str, list[dict]] = {
     ],
 }
 
-# preset -> catalog. The vendor behind a preset decides which voice ids are valid.
-_PRESET_VOICE_CATALOGS: dict[str, str] = {
-    "elevenlabs": "elevenlabs",
-    "minimaxi": "minimax",
-    "pawapi": "minimax",
-    "mimo": "mimo",
-    "openai_compatible": "openai",
-}
-
-# Fallback for "custom" relays, where the transport is the only vendor hint.
+# Voice IDs and synthesis controls share the same vendor family.
 _TYPE_VOICE_CATALOGS: dict[str, str] = {
     "elevenlabs_tts": "elevenlabs",
     "minimaxi_tts": "minimax",
@@ -341,7 +338,7 @@ _TYPE_VOICE_CATALOGS: dict[str, str] = {
 }
 
 
-def _preset_default_type(preset: str) -> str:
+def _preset_default_type(preset: str | None) -> str:
     info = VOICE_PROVIDER_PRESETS.get(preset)
     return info["default_model_type"] if info else "openai_tts"
 
@@ -349,24 +346,23 @@ def _preset_default_type(preset: str) -> str:
 def resolve_model_type(provider_cfg: dict, model_entry: dict) -> str:
     """Pick the type for one model: ``model.type`` or the preset default."""
     return model_entry.get("type") or _preset_default_type(
-        provider_cfg.get("preset", "custom"),
+        match_provider_preset(provider_cfg, VOICE_PROVIDER_PRESETS),
     )
 
 
 def resolve_voice_catalog(provider_cfg: dict, model_entry: dict) -> str:
     """Pick which voice catalog one model's ids come from.
 
-    The catalog follows the vendor, not the transport: a PawAPI model speaks the
-    OpenAI-compatible protocol but is served by MiniMax, so it needs MiniMax
-    voice ids. Only "custom" relays fall back to the transport type.
+    PawAPI's Speech models need MiniMax voice IDs despite their OpenAI transport.
     """
-    preset = provider_cfg.get("preset", "custom")
-    catalog = _PRESET_VOICE_CATALOGS.get(preset)
-    if catalog:
-        return catalog
-    return _TYPE_VOICE_CATALOGS.get(
-        resolve_model_type(provider_cfg, model_entry), "openai",
-    )
+    preset = match_provider_preset(provider_cfg, VOICE_PROVIDER_PRESETS)
+    if preset == "pawapi" and model_entry.get("id", "").startswith("speech-"):
+        return "minimax"
+    # Native services retain their vendor family so an incompatible transport
+    # is rejected by synthesize_with_settings before making a request.
+    model_type = (_preset_default_type(preset) if preset and preset != "pawapi"
+                  else resolve_model_type(provider_cfg, model_entry))
+    return _TYPE_VOICE_CATALOGS.get(model_type, "openai")
 
 
 def resolve_base_url(provider_cfg: dict) -> str:
@@ -383,6 +379,7 @@ def ensure_voice_models_list(provider_cfg: dict) -> list[dict]:
             "name": m.get("name", m.get("id", "")),
             "type": resolve_model_type(provider_cfg, m),
             "voice": m.get("voice", ""),
+            "source": m.get("source", "custom"),
         }
         for m in (provider_cfg.get("models") or [])
     ]
@@ -420,14 +417,15 @@ class VoiceManager:
             )
             return None
 
-        if cfg.get("preset") == "pawapi" and ptype == "openai_tts":
+        if (match_provider_preset(cfg, VOICE_PROVIDER_PRESETS) == "pawapi"
+                and ptype == "openai_tts" and model_id.startswith("speech-")):
             cls = PawAPITTSProvider
         return cls(base_url=resolve_base_url(cfg), api_key=cfg["api_key"])
 
     def get_control_family(self, name: str, model_id: str) -> str:
         cfg = self._providers_cfg.get(name, {})
         model = next((m for m in (cfg.get("models") or []) if m.get("id") == model_id), {})
-        return control_family(cfg, {**model, "type": resolve_model_type(cfg, model)})
+        return resolve_voice_catalog(cfg, model)
 
     def get_model_voice(self, name: str, model_id: str) -> str:
         """Return the model entry's default voice id ("" when unset/missing)."""
